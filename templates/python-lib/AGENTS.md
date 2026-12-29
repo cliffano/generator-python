@@ -812,6 +812,37 @@ make test-integration  # Integration tests
 
 All tests must pass before merging.
 
+## Packaging and Publishing
+
+### Package Contents
+
+`make package` runs `poetry build`, which writes a wheel and a source distribution to `dist/`. The `[[tool.poetry.packages]]` entry in `pyproject.toml` defines which package directory is included, and Poetry also includes `pyproject.toml`, `README.md`, and `LICENSE`.
+
+- Add any new top-level package to `[[tool.poetry.packages]]`, otherwise it will be missing from the published distributions
+- Check the distribution contents with `tar -tzf dist/*.tar.gz` and `unzip -l dist/*.whl` after changing the package configuration
+
+### Release Flow
+
+1. Run one of the Release workflows (or `make release-major`, `make release-minor`, `make release-patch`), which uses RTK to bump the version and push a version tag
+2. The tag triggers the Publish workflow, which runs three jobs:
+   - `build`: runs `make package` to build the wheel and source distribution, then publishes those exact files to PyPI via `pypa/gh-action-pypi-publish` using trusted publishing
+   - `release`: creates a GitHub Release for the tag, with the distributions attached and auto-generated release notes
+   - `provenance`: generates SLSA provenance for the distributions and uploads `multiple.intoto.jsonl` to the GitHub Release
+
+The distributions on PyPI, the distributions on the GitHub Release, and the hashes recorded in the SLSA provenance are the same bytes.
+
+If the `release` or `provenance` job fails, the package is already on PyPI. Re-run the failed jobs rather than publishing again.
+
+### Verifying Provenance
+
+```bash
+# Verify a GitHub Release distribution against its SLSA provenance
+slsa-verifier verify-artifact <package>-<version>-py3-none-any.whl \
+  --provenance-path multiple.intoto.jsonl \
+  --source-uri github.com/{{github_id}}/{{github_repo}} \
+  --source-tag <tag>
+```
+
 ## Documentation
 
 - Documentation is generated with Sphinx via `make doc`
@@ -863,7 +894,7 @@ This repository defines the following workflows under `.github/workflows/`:
 
 - **CodeQL** (`codeql-analysis.yml`): Trigger: `push` to `main`, `pull_request` targeting `main`, and weekly scheduled run (`cron`). Purpose: Performs GitHub CodeQL static security analysis for Python and uploads code scanning results.
 
-- **Publish** (`publish-workflow.yaml`): Trigger: `push` of any Git tag. Purpose: Builds and installs the package, then publishes it to PyPI via `pypa/gh-action-pypi-publish` using trusted publishing (no stored token required).
+- **Publish** (`publish-workflow.yaml`): Trigger: `push` of any Git tag. Purpose: Builds and installs the package, then publishes it to PyPI via `pypa/gh-action-pypi-publish` using trusted publishing (no stored token required), creates a GitHub Release with the distributions, and attaches SLSA provenance (see [Release Flow](#release-flow)).
 
 - **Release Major** (`release-major-workflow.yaml`): Trigger: Manual `workflow_dispatch`. Purpose: Creates a major release via `cliffano/release-action` (`release_type: major`).
 

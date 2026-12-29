@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial version
 - Add CI gate job to generated CI workflows, providing a single required status check
+- Add GitHub Release with the package distributions and SLSA provenance to the generated publish workflow, for the Scorecard Signed-Releases check
+- Document packaging, release flow, and provenance verification in generated AGENTS.md
 
 ### Changed
 - Limit gh-pages publishing in generated CI workflows to the first matrix item, avoiding concurrent gh-pages pushes

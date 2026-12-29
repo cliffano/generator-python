@@ -7,6 +7,7 @@ jobs:
   build:
     runs-on: ubuntu-slim
     steps:
+      # Release a new minor version, then push the release commit and tag
       - uses: cliffano/release-action@6db499e00d0f1cdd2cbe691c4a28b7a6a250220a # v2.2.0
         with:
           release_type: 'minor'

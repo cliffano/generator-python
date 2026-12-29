@@ -23,5 +23,5 @@ jobs:
           python-version: '3.14'
       # Build the package and install it locally
       - run: make clean deps package install
-      # Publish the package to PyPI
-      - run: make publish PASSWORD=$\{{ secrets.{{github_token_prefix}}_PYPI_TOKEN }}
+      # Publish the package in dist/ to PyPI using trusted publishing, no stored token required
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

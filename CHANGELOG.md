@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Initial version
+- Add CI gate job to generated CI workflows, providing a single required status check
 
 ### Changed
 - Limit gh-pages publishing in generated CI workflows to the first matrix item, avoiding concurrent gh-pages pushes

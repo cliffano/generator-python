@@ -859,7 +859,7 @@ Use clear, imperative commit messages:
 
 This repository defines the following workflows under `.github/workflows/`:
 
-- **CI** (`ci-workflow.yaml`): Trigger: `push`, `pull_request`, and manual `workflow_dispatch`. Purpose: Runs the full quality pipeline (`make ci`) across a Python version matrix (usually LTS versions), runs example tests, and publishes generated docs to GitHub Pages from the first matrix job only, except on pull requests, avoiding concurrent gh-pages pushes.
+- **CI** (`ci-workflow.yaml`): Trigger: `push`, `pull_request`, and manual `workflow_dispatch`. Purpose: Runs the full quality pipeline (`make ci`) across a Python version matrix (usually LTS versions), runs example tests, and publishes generated docs to GitHub Pages from the first matrix job only, except on pull requests, avoiding concurrent gh-pages pushes. A final `CI` job reports the overall result (see [Required Status Check](#required-status-check)).
 
 - **CodeQL** (`codeql-analysis.yml`): Trigger: `push` to `main`, `pull_request` targeting `main`, and weekly scheduled run (`cron`). Purpose: Performs GitHub CodeQL static security analysis for Python and uploads code scanning results.
 
@@ -872,6 +872,14 @@ This repository defines the following workflows under `.github/workflows/`:
 - **Release Patch** (`release-patch-workflow.yaml`): Trigger: Manual `workflow_dispatch`. Purpose: Creates a patch release via `cliffano/release-action` (`release_type: patch`).
 
 - **Upgrade Deps** (`upgrade-deps-workflow.yaml`): Trigger: Manual `workflow_dispatch`. Purpose: Upgrades dependencies, runs the main validation/build targets, commits dependency updates, and pushes changes back to the current branch.
+
+### Required Status Check
+
+The CI workflow ends with a job named `CI`, which depends on all other CI jobs and fails if any of them did not succeed. It is the single status check to require in branch protection, so the required check does not change when the Python version matrix changes.
+
+- Do not rename the `CI` job
+- When adding a new job to the CI workflow, add it to the `needs` list of the `CI` job
+- Keep `if: always()` on the `CI` job, otherwise a failed dependency skips it and GitHub treats a skipped required check as passing
 
 ## Code Review Rules
 

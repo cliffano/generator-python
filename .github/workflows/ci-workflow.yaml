@@ -1,14 +1,29 @@
 ---
 name: CI
 on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
 jobs:
   build:
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      # Check out the repository
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           set-safe-directory: ${{ github.workspace }}
-      - uses: cliffano/command-docker-action@v2.1.0
+      # In the build container, run the CI build
+      - uses: cliffano/command-docker-action@194294ed087cfba252256c91601c85cb43c9db45 # v2.1.0
         with:
-          image: cliffano/studio:4.0.0
+          image: cliffano/studio:4.1.1
           command: 'make ci'
+      # Upload the build output on failure, for investigation beyond the log output
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: stage
+          path: |
+            stage/
+            !stage/**/node_modules/
+          include-hidden-files: true
+          if-no-files-found: warn
+          retention-days: 1

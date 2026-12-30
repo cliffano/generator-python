@@ -510,6 +510,9 @@ tests/
   test_module1.py        # Tests for module1.py
   test_module2.py        # Tests for module2.py
   test_utils.py          # Tests for utils.py
+  test_utils_fuzz.py     # Property-based tests for utils.py
+  fuzz/
+    fuzz_utils.py        # Atheris fuzz target for utils.py
 
 tests-integration/
   test_cli.py            # Integration tests for CLI
@@ -772,6 +775,101 @@ def test_constructor_with_missing_config(self):
         config = CFGRW(conf_file="nonexistent.yaml").read(...)
         service = MyService(config)
 ```
+
+### Property-Based Testing (Hypothesis) and Fuzzing (Atheris)
+
+Every project must have at least one property-based test using [Hypothesis](https://hypothesis.readthedocs.io/), and an [Atheris](https://github.com/google/atheris) fuzz target that checks the same properties.
+
+A property test states a rule that must hold for every input. Hypothesis then generates many inputs, including edge cases such as empty strings, unusual Unicode, and extreme numbers. When a property fails, Hypothesis shrinks the input down to the smallest reproducible counterexample.
+
+Atheris is a coverage-guided fuzzer, which mutates its inputs to reach new code paths. The fuzz target also satisfies the [OpenSSF Scorecard Fuzzing check](https://github.com/ossf/scorecard/blob/main/docs/checks.md#fuzzing), which for Python only detects `import atheris` in a `.py` file. Hypothesis tests alone do not satisfy the check.
+
+#### Requirements
+
+- Add `hypothesis` to the `test` dependency group in `pyproject.toml`
+- Add `atheris` to the `test` dependency group with the marker `sys_platform == 'linux' and platform_machine == 'x86_64'`, since Atheris only publishes Linux x86_64 wheels
+- Put property tests in `test_<module>_fuzz.py`, next to the example-based tests in `test_<module>.py`, e.g. `tests/models/test_message_fuzz.py`
+- Put Atheris fuzz targets in `tests/fuzz/fuzz_<module>.py`, using a top-level `import atheris` statement. These are not collected by pytest because their names do not start with `test_`.
+- Run each fuzz target from a unit test that is skipped when Atheris is not installed, so that `make test` fuzzes on Linux x86_64 (including CI) and skips elsewhere
+- Treat property tests and fuzz targets as unit tests: no filesystem or network calls
+
+#### What to Assert
+
+Write a property wherever a function accepts broad input and its rule can be stated in one sentence:
+
+| Property type   | Rule                                                                                                  | Example                                                                            |
+| --------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Round-trip      | Undoing an operation returns the original input                                                       | `parse(serialise(x)) == x`; reversing text twice returns the original              |
+| Invariant       | A characteristic of the output is always preserved                                                    | Reversing text keeps all of its characters; sorting keeps the length and elements |
+| Idempotence     | Applying an operation twice gives the same result as applying it once                                 | `normalise(normalise(x)) == normalise(x)`                                          |
+| Robustness      | Any input either succeeds or fails in a controlled way, never crashing, hanging, or giving bad output | A config parser returns a result or raises a documented exception for any string  |
+| Reference model | An optimised implementation agrees with a simple, obviously correct one                               | A custom lookup agrees with Python's `in` operator                                 |
+
+Prioritise robustness properties for code that handles untrusted input, such as configuration files, CLI arguments, and HTTP payloads.
+
+#### What Not to Assert
+
+- Orchestration and I/O, such as CLI wiring, file loading, and network calls. Beyond the mocks, there is no meaningful rule to check.
+- Tautologies that re-implement the function under test, such as asserting that `upper(x)` equals `x.upper()`
+- Specific input and output cases. Use example-based tests for these.
+
+Property tests complement example-based tests rather than replacing them. Expect a handful per project, not one per function.
+
+#### Property Test Example
+
+```python
+import unittest
+
+from hypothesis import given, strategies as st
+
+from <package>.models.message import Message
+
+class TestMessageFuzz(unittest.TestCase):
+
+    @given(st.text())
+    def test_reverse_twice_returns_original_text(self, text):
+        message = Message(text)
+        message.reverse()
+        message.reverse()
+        self.assertEqual(message.get_text(), text)
+```
+
+#### Fuzz Target Example
+
+```python
+import sys
+
+import atheris  # pylint: disable=import-error
+
+with atheris.instrument_imports():
+    from <package>.models.message import Message
+
+
+def fuzz_one_input(data: bytes) -> None:
+    text = atheris.FuzzedDataProvider(data).ConsumeUnicodeNoSurrogates(len(data))
+    message = Message(text)
+    message.reverse()
+    message.reverse()
+    if message.get_text() != text:
+        raise AssertionError('Reversing twice did not return the original text')
+
+
+if __name__ == '__main__':
+    atheris.Setup(sys.argv, fuzz_one_input)
+    atheris.Fuzz()
+```
+
+#### Reproducing Failures
+
+When a property fails, Hypothesis prints the shrunk counterexample, together with a `@reproduce_failure` decorator that replays it. When a fuzz target fails, Atheris writes the crashing input to `stage/fuzz/crash-<hash>`, which is included in the CI build artifact uploaded on failure.
+
+```bash
+# Replay a crashing input against the fuzz target
+PYTHONPATH=. python tests/fuzz/fuzz_message.py stage/fuzz/crash-<hash>
+```
+
+- Add the counterexample as an example-based test once the bug is fixed, and remove any `@reproduce_failure` decorator. Committed tests should keep generating fresh inputs.
+- Keep the default Hypothesis settings (100 examples). If a property is slow, lower `max_examples` with `@settings` instead of deleting the test.
 
 ### Coverage
 

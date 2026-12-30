@@ -1010,6 +1010,43 @@ The CI workflow ends with a job named `CI`, which depends on all other CI jobs a
 - When adding a new job to the CI workflow, add it to the `needs` list of the `CI` job
 - Keep `if: always()` on the `CI` job, otherwise a failed dependency skips it and GitHub treats a skipped required check as passing
 
+### Workflow Conventions
+
+Follow these conventions when adding or changing workflows:
+
+- **GitHub-specific logic goes in workflows, generic logic goes in Makefile targets.** For example, `poetry build` lives in the `make package` target, while publishing to PyPI via trusted publishing and creating a GitHub Release live in the Publish workflow. Workflows should call Makefile targets rather than duplicate build commands.
+- **Least-privilege permissions.** Set `permissions: contents: read` at the top level of every workflow, and grant write permissions (e.g. `contents: write`, `id-token: write`) only on the jobs that need them. Avoid giving write permissions to jobs that install or run third-party dependencies.
+- **Pin actions to commit SHAs.** Reference every action by its full commit SHA with the version as a comment, e.g. `actions/checkout@<sha> # v7.0.1`. Dependabot understands this format and keeps both the SHA and the comment up to date. The only exception is `slsa-framework/slsa-github-generator`, which must be referenced by version tag because it rejects commit SHA references.
+- **Install dependencies with `make deps`.** Workflow steps must install dependencies through `make deps`, which installs them with Poetry, rather than calling `pip install` directly. The OpenSSF Scorecard Pinned-Dependencies check counts every `pip install` in a workflow without hash checking as an unpinned dependency.
+- **Keep the Publish workflow detectable.** The OpenSSF Scorecard Packaging check only recognises Python publishing through the `pypa/gh-action-pypi-publish` action. Do not replace it with `make publish` or a `twine upload` step.
+- **Runners.** Use `ubuntu-slim` for lightweight jobs (e.g. status checks, releases) and the full Ubuntu runner for builds. Custom runner labels are declared in `.github/actionlint.yaml` so that actionlint does not flag them.
+
+## Repository Governance
+
+The `.github/` directory contains the following governance files:
+
+- **`CODEOWNERS`**: Defines the default code owners, who are automatically requested to review pull requests.
+- **`SECURITY.md`**: Defines the security policy. Vulnerabilities must be reported privately through GitHub's private vulnerability reporting, never through public issues, pull requests, or discussions. Do not include details of an unfixed vulnerability in commit messages, issues, or pull request descriptions.
+- **`dependabot.yml`**: Configures weekly Dependabot updates for pip and GitHub Actions dependencies. Minor and patch updates are grouped into a single pull request per group, while major updates arrive as individual pull requests and should be reviewed for breaking changes.
+- **`actionlint.yaml`**: Configures actionlint, mainly to declare the custom runner labels used by the workflows.
+
+## Supply Chain Security
+
+This project follows practices measured by the [OpenSSF Scorecard](https://github.com/ossf/scorecard). Do not remove or weaken them without a deliberate decision:
+
+| Practice                                              | Scorecard check                |
+| ----------------------------------------------------- | ------------------------------ |
+| Top-level read-only and job-level write permissions   | Token-Permissions              |
+| Actions pinned to commit SHAs                         | Pinned-Dependencies            |
+| `make deps` (never `pip install`) in workflow steps   | Pinned-Dependencies            |
+| Dependabot configuration                              | Dependency-Update-Tool         |
+| `SECURITY.md` policy                                  | Security-Policy                |
+| CodeQL analysis                                       | SAST                           |
+| SLSA provenance on GitHub Releases                    | Signed-Releases                |
+| Atheris fuzz target                                   | Fuzzing                        |
+| `CODEOWNERS` and the required `CI` status check       | Code-Review, Branch-Protection |
+| `pypa/gh-action-pypi-publish` in the Publish workflow | Packaging                      |
+
 ## Code Review Rules
 
 Review proposed changes independently of the implementation agent's conclusions.
@@ -1033,7 +1070,7 @@ Review proposed changes independently of the implementation agent's conclusions.
 - Identify authentication and authorisation weaknesses.
 - Flag secrets or sensitive information exposed in code, configuration, workflows or logs.
 - Identify unsafe handling of untrusted input.
-- Flag weakened security controls or expanded permissions without justification.
+- Flag weakened security controls or expanded permissions without justification, including any practice listed under Supply Chain Security.
 
 ### Maintainability
 

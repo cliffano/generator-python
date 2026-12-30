@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Document packaging, release flow, and provenance verification in generated AGENTS.md
 - Add Hypothesis property-based tests and an Atheris fuzz target to generated projects, for the Scorecard Fuzzing check
 - Add OpenSSF Scorecard badge to generated README badges, and reorder badges consistently with generator-node
+- Document workflow conventions, repository governance, and supply chain security in generated AGENTS.md
 
 ### Changed
 - Limit gh-pages publishing in generated CI workflows to the first matrix item, avoiding concurrent gh-pages pushes

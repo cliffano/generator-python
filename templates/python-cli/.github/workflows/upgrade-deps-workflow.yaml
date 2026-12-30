@@ -22,8 +22,10 @@ jobs:
       - run: sudo make deps-extra-apt
       # Run the CI build
       - run: make ci
-      # Commit and push the changes
-      - uses: cliffano/save-changes-action@422c9bac1b95ead2b5739382d7f6d18bc53aefa3 # v2.0.0
+      # Commit the changes to a new branch, then open a pull request for it
+      - uses: cliffano/save-changes-action@6544a7118505e9b97c5b0d4a811a6f2a31f2a12e # v2.1.0
         with:
           message: 'Upgrade dependencies to latest versions'
+          branch: 'upgrade-deps/$\{{ github.run_id }}'
+          create_pull_request: 'true'
           github_token: $\{{ secrets.{{github_token_prefix}}_GITHUB_TOKEN }}

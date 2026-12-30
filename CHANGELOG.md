@@ -19,3 +19,4 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Limit gh-pages publishing in generated CI workflows to the first matrix item, avoiding concurrent gh-pages pushes
 - Publish generated packages to PyPI with pypa/gh-action-pypi-publish using trusted publishing, instead of make publish with a stored API token, making the publish workflow detectable by the Scorecard Packaging check
 - Upgrade release-action to v2.3.0 in generated release workflows, releasing on a release branch with a pull request instead of pushing to the default branch
+- Upgrade save-changes-action to v2.1.0 in generated upgrade-deps workflows, committing dependency upgrades to a branch with a pull request instead of pushing to the default branch

@@ -45,3 +45,14 @@ jobs:
           include-hidden-files: true
           if-no-files-found: warn
           retention-days: 1
+  ci:
+    name: CI
+    needs: build
+    if: always()
+    runs-on: ubuntu-slim
+    steps:
+      - name: Verify CI results
+        run: |
+          if [ "$\{{ needs.build.result }}" != "success" ]; then
+            exit 1
+          fi

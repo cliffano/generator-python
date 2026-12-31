@@ -12,6 +12,8 @@ jobs:
       contents: read
       id-token: write
     runs-on: ubuntu-26.04
+    outputs:
+      hashes: $\{{ steps.hash.outputs.hashes }}
     steps:
       # Check out the repository
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -23,5 +25,45 @@ jobs:
           python-version: '3.14'
       # Build the package and install it locally
       - run: make clean deps package install
-      # Publish the package to PyPI
-      - run: make publish PASSWORD=$\{{ secrets.{{github_token_prefix}}_PYPI_TOKEN }}
+      # Publish the package in dist/ to PyPI using trusted publishing, no stored token required
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      - name: Generate SLSA provenance subject hashes
+        id: hash
+        run: |
+          cd dist/
+          echo "hashes=$(sha256sum * | base64 -w0)" >> "$GITHUB_OUTPUT"
+      # Upload the package artifact for the later jobs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package
+          path: dist/*
+          if-no-files-found: error
+  release:
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-slim
+    steps:
+      # Download the package artifact uploaded by the build job
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package
+          path: dist/
+      - name: Create GitHub release with packages
+        env:
+          GH_TOKEN: $\{{ github.token }}
+        run: |
+          gh release create "$\{{ github.ref_name }}" dist/* \
+            --repo "$\{{ github.repository }}" --verify-tag --generate-notes
+  provenance:
+    needs: [build, release]
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    # SLSA generator must be referenced by version tag, it rejects commit SHA refs
+    uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.1.0
+    with:
+      base64-subjects: $\{{ needs.build.outputs.hashes }}
+      upload-assets: true
+      upload-tag-name: $\{{ github.ref_name }}

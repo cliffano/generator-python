@@ -510,6 +510,9 @@ tests/
   test_module1.py        # Tests for module1.py
   test_module2.py        # Tests for module2.py
   test_utils.py          # Tests for utils.py
+  test_utils_fuzz.py     # Property-based tests for utils.py
+  fuzz/
+    fuzz_utils.py        # Atheris fuzz target for utils.py
 
 tests-integration/
   test_cli.py            # Integration tests for CLI
@@ -773,6 +776,101 @@ def test_constructor_with_missing_config(self):
         service = MyService(config)
 ```
 
+### Property-Based Testing (Hypothesis) and Fuzzing (Atheris)
+
+Every project must have at least one property-based test using [Hypothesis](https://hypothesis.readthedocs.io/), and an [Atheris](https://github.com/google/atheris) fuzz target that checks the same properties.
+
+A property test states a rule that must hold for every input. Hypothesis then generates many inputs, including edge cases such as empty strings, unusual Unicode, and extreme numbers. When a property fails, Hypothesis shrinks the input down to the smallest reproducible counterexample.
+
+Atheris is a coverage-guided fuzzer, which mutates its inputs to reach new code paths. The fuzz target also satisfies the [OpenSSF Scorecard Fuzzing check](https://github.com/ossf/scorecard/blob/main/docs/checks.md#fuzzing), which for Python only detects `import atheris` in a `.py` file. Hypothesis tests alone do not satisfy the check.
+
+#### Requirements
+
+- Add `hypothesis` to the `test` dependency group in `pyproject.toml`
+- Add `atheris` to the `test` dependency group with the marker `sys_platform == 'linux' and platform_machine == 'x86_64'`, since Atheris only publishes Linux x86_64 wheels
+- Put property tests in `test_<module>_fuzz.py`, next to the example-based tests in `test_<module>.py`, e.g. `tests/models/test_message_fuzz.py`
+- Put Atheris fuzz targets in `tests/fuzz/fuzz_<module>.py`, using a top-level `import atheris` statement. These are not collected by pytest because their names do not start with `test_`.
+- Run each fuzz target from a unit test that is skipped when Atheris is not installed, so that `make test` fuzzes on Linux x86_64 (including CI) and skips elsewhere
+- Treat property tests and fuzz targets as unit tests: no filesystem or network calls
+
+#### What to Assert
+
+Write a property wherever a function accepts broad input and its rule can be stated in one sentence:
+
+| Property type   | Rule                                                                                                  | Example                                                                            |
+| --------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Round-trip      | Undoing an operation returns the original input                                                       | `parse(serialise(x)) == x`; reversing text twice returns the original              |
+| Invariant       | A characteristic of the output is always preserved                                                    | Reversing text keeps all of its characters; sorting keeps the length and elements |
+| Idempotence     | Applying an operation twice gives the same result as applying it once                                 | `normalise(normalise(x)) == normalise(x)`                                          |
+| Robustness      | Any input either succeeds or fails in a controlled way, never crashing, hanging, or giving bad output | A config parser returns a result or raises a documented exception for any string  |
+| Reference model | An optimised implementation agrees with a simple, obviously correct one                               | A custom lookup agrees with Python's `in` operator                                 |
+
+Prioritise robustness properties for code that handles untrusted input, such as configuration files, CLI arguments, and HTTP payloads.
+
+#### What Not to Assert
+
+- Orchestration and I/O, such as CLI wiring, file loading, and network calls. Beyond the mocks, there is no meaningful rule to check.
+- Tautologies that re-implement the function under test, such as asserting that `upper(x)` equals `x.upper()`
+- Specific input and output cases. Use example-based tests for these.
+
+Property tests complement example-based tests rather than replacing them. Expect a handful per project, not one per function.
+
+#### Property Test Example
+
+```python
+import unittest
+
+from hypothesis import given, strategies as st
+
+from <package>.models.message import Message
+
+class TestMessageFuzz(unittest.TestCase):
+
+    @given(st.text())
+    def test_reverse_twice_returns_original_text(self, text):
+        message = Message(text)
+        message.reverse()
+        message.reverse()
+        self.assertEqual(message.get_text(), text)
+```
+
+#### Fuzz Target Example
+
+```python
+import sys
+
+import atheris  # pylint: disable=import-error
+
+with atheris.instrument_imports():
+    from <package>.models.message import Message
+
+
+def fuzz_one_input(data: bytes) -> None:
+    text = atheris.FuzzedDataProvider(data).ConsumeUnicodeNoSurrogates(len(data))
+    message = Message(text)
+    message.reverse()
+    message.reverse()
+    if message.get_text() != text:
+        raise AssertionError('Reversing twice did not return the original text')
+
+
+if __name__ == '__main__':
+    atheris.Setup(sys.argv, fuzz_one_input)
+    atheris.Fuzz()
+```
+
+#### Reproducing Failures
+
+When a property fails, Hypothesis prints the shrunk counterexample, together with a `@reproduce_failure` decorator that replays it. When a fuzz target fails, Atheris writes the crashing input to `stage/fuzz/crash-<hash>`, which is included in the CI build artifact uploaded on failure.
+
+```bash
+# Replay a crashing input against the fuzz target
+PYTHONPATH=. python tests/fuzz/fuzz_message.py stage/fuzz/crash-<hash>
+```
+
+- Add the counterexample as an example-based test once the bug is fixed, and remove any `@reproduce_failure` decorator. Committed tests should keep generating fresh inputs.
+- Keep the default Hypothesis settings (100 examples). If a property is slow, lower `max_examples` with `@settings` instead of deleting the test.
+
 ### Coverage
 
 #### Generate Coverage Report
@@ -811,6 +909,37 @@ make test-integration  # Integration tests
 ```
 
 All tests must pass before merging.
+
+## Packaging and Publishing
+
+### Package Contents
+
+`make package` runs `poetry build`, which writes a wheel and a source distribution to `dist/`. The `[[tool.poetry.packages]]` entry in `pyproject.toml` defines which package directory is included, and Poetry also includes `pyproject.toml`, `README.md`, and `LICENSE`.
+
+- Add any new top-level package to `[[tool.poetry.packages]]`, otherwise it will be missing from the published distributions
+- Check the distribution contents with `tar -tzf dist/*.tar.gz` and `unzip -l dist/*.whl` after changing the package configuration
+
+### Release Flow
+
+1. Run one of the Release workflows (or `make release-major`, `make release-minor`, `make release-patch`), which uses RTK to bump the version and push a version tag
+2. The tag triggers the Publish workflow, which runs three jobs:
+   - `build`: runs `make package` to build the wheel and source distribution, then publishes those exact files to PyPI via `pypa/gh-action-pypi-publish` using trusted publishing
+   - `release`: creates a GitHub Release for the tag, with the distributions attached and auto-generated release notes
+   - `provenance`: generates SLSA provenance for the distributions and uploads `multiple.intoto.jsonl` to the GitHub Release
+
+The distributions on PyPI, the distributions on the GitHub Release, and the hashes recorded in the SLSA provenance are the same bytes.
+
+If the `release` or `provenance` job fails, the package is already on PyPI. Re-run the failed jobs rather than publishing again.
+
+### Verifying Provenance
+
+```bash
+# Verify a GitHub Release distribution against its SLSA provenance
+slsa-verifier verify-artifact <package>-<version>-py3-none-any.whl \
+  --provenance-path multiple.intoto.jsonl \
+  --source-uri github.com/{{github_id}}/{{github_repo}} \
+  --source-tag <tag>
+```
 
 ## Documentation
 
@@ -859,11 +988,11 @@ Use clear, imperative commit messages:
 
 This repository defines the following workflows under `.github/workflows/`:
 
-- **CI** (`ci-workflow.yaml`): Trigger: `push`, `pull_request`, and manual `workflow_dispatch`. Purpose: Runs the full quality pipeline (`make ci`) across a Python version matrix (usually LTS versions), runs example tests, and publishes generated docs to GitHub Pages from the first matrix job only, except on pull requests, avoiding concurrent gh-pages pushes.
+- **CI** (`ci-workflow.yaml`): Trigger: `push`, `pull_request`, and manual `workflow_dispatch`. Purpose: Runs the full quality pipeline (`make ci`) across a Python version matrix (usually LTS versions), runs example tests, and publishes generated docs to GitHub Pages from the first matrix job only, except on pull requests, avoiding concurrent gh-pages pushes. A final `CI` job reports the overall result (see [Required Status Check](#required-status-check)).
 
 - **CodeQL** (`codeql-analysis.yml`): Trigger: `push` to `main`, `pull_request` targeting `main`, and weekly scheduled run (`cron`). Purpose: Performs GitHub CodeQL static security analysis for Python and uploads code scanning results.
 
-- **Publish** (`publish-workflow.yaml`): Trigger: `push` of any Git tag. Purpose: Builds and installs the package, then publishes it using `make publish`.
+- **Publish** (`publish-workflow.yaml`): Trigger: `push` of any Git tag. Purpose: Builds and installs the package, then publishes it to PyPI via `pypa/gh-action-pypi-publish` using trusted publishing (no stored token required), creates a GitHub Release with the distributions, and attaches SLSA provenance (see [Release Flow](#release-flow)).
 
 - **Release Major** (`release-major-workflow.yaml`): Trigger: Manual `workflow_dispatch`. Purpose: Creates a major release via `cliffano/release-action` (`release_type: major`).
 
@@ -871,7 +1000,52 @@ This repository defines the following workflows under `.github/workflows/`:
 
 - **Release Patch** (`release-patch-workflow.yaml`): Trigger: Manual `workflow_dispatch`. Purpose: Creates a patch release via `cliffano/release-action` (`release_type: patch`).
 
-- **Upgrade Deps** (`upgrade-deps-workflow.yaml`): Trigger: Manual `workflow_dispatch`. Purpose: Upgrades dependencies, runs the main validation/build targets, commits dependency updates, and pushes changes back to the current branch.
+- **Upgrade Deps** (`upgrade-deps-workflow.yaml`): Trigger: Manual `workflow_dispatch`. Purpose: Upgrades dependencies, runs the main validation/build targets, commits the dependency updates to a new `upgrade-deps/<run id>` branch, and opens a pull request for it.
+
+### Required Status Check
+
+The CI workflow ends with a job named `CI`, which depends on all other CI jobs and fails if any of them did not succeed. It is the single status check to require in branch protection, so the required check does not change when the Python version matrix changes.
+
+- Do not rename the `CI` job
+- When adding a new job to the CI workflow, add it to the `needs` list of the `CI` job
+- Keep `if: always()` on the `CI` job, otherwise a failed dependency skips it and GitHub treats a skipped required check as passing
+
+### Workflow Conventions
+
+Follow these conventions when adding or changing workflows:
+
+- **GitHub-specific logic goes in workflows, generic logic goes in Makefile targets.** For example, `poetry build` lives in the `make package` target, while publishing to PyPI via trusted publishing and creating a GitHub Release live in the Publish workflow. Workflows should call Makefile targets rather than duplicate build commands.
+- **Least-privilege permissions.** Set `permissions: contents: read` at the top level of every workflow, and grant write permissions (e.g. `contents: write`, `id-token: write`) only on the jobs that need them. Avoid giving write permissions to jobs that install or run third-party dependencies.
+- **Pin actions to commit SHAs.** Reference every action by its full commit SHA with the version as a comment, e.g. `actions/checkout@<sha> # v7.0.1`. Dependabot understands this format and keeps both the SHA and the comment up to date. The only exception is `slsa-framework/slsa-github-generator`, which must be referenced by version tag because it rejects commit SHA references.
+- **Install dependencies with `make deps`.** Workflow steps must install dependencies through `make deps`, which installs them with Poetry, rather than calling `pip install` directly. The OpenSSF Scorecard Pinned-Dependencies check counts every `pip install` in a workflow without hash checking as an unpinned dependency.
+- **Keep the Publish workflow detectable.** The OpenSSF Scorecard Packaging check only recognises Python publishing through the `pypa/gh-action-pypi-publish` action. Do not replace it with `make publish` or a `twine upload` step.
+- **Runners.** Use `ubuntu-slim` for lightweight jobs (e.g. status checks, releases) and the full Ubuntu runner for builds. Custom runner labels are declared in `.github/actionlint.yaml` so that actionlint does not flag them.
+
+## Repository Governance
+
+The `.github/` directory contains the following governance files:
+
+- **`CODEOWNERS`**: Defines the default code owners, who are automatically requested to review pull requests.
+- **`SECURITY.md`**: Defines the security policy. Vulnerabilities must be reported privately through GitHub's private vulnerability reporting, never through public issues, pull requests, or discussions. Do not include details of an unfixed vulnerability in commit messages, issues, or pull request descriptions.
+- **`dependabot.yml`**: Configures weekly Dependabot updates for pip and GitHub Actions dependencies. Minor and patch updates are grouped into a single pull request per group, while major updates arrive as individual pull requests and should be reviewed for breaking changes.
+- **`actionlint.yaml`**: Configures actionlint, mainly to declare the custom runner labels used by the workflows.
+
+## Supply Chain Security
+
+This project follows practices measured by the [OpenSSF Scorecard](https://github.com/ossf/scorecard). Do not remove or weaken them without a deliberate decision:
+
+| Practice                                              | Scorecard check                |
+| ----------------------------------------------------- | ------------------------------ |
+| Top-level read-only and job-level write permissions   | Token-Permissions              |
+| Actions pinned to commit SHAs                         | Pinned-Dependencies            |
+| `make deps` (never `pip install`) in workflow steps   | Pinned-Dependencies            |
+| Dependabot configuration                              | Dependency-Update-Tool         |
+| `SECURITY.md` policy                                  | Security-Policy                |
+| CodeQL analysis                                       | SAST                           |
+| SLSA provenance on GitHub Releases                    | Signed-Releases                |
+| Atheris fuzz target                                   | Fuzzing                        |
+| `CODEOWNERS` and the required `CI` status check       | Code-Review, Branch-Protection |
+| `pypa/gh-action-pypi-publish` in the Publish workflow | Packaging                      |
 
 ## Code Review Rules
 
@@ -896,7 +1070,7 @@ Review proposed changes independently of the implementation agent's conclusions.
 - Identify authentication and authorisation weaknesses.
 - Flag secrets or sensitive information exposed in code, configuration, workflows or logs.
 - Identify unsafe handling of untrusted input.
-- Flag weakened security controls or expanded permissions without justification.
+- Flag weakened security controls or expanded permissions without justification, including any practice listed under Supply Chain Security.
 
 ### Maintainability
 
